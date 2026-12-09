@@ -1,0 +1,83 @@
+name: Автопостинг
+
+on:
+  schedule:
+    # Проверка каждые 30 минут. Когда публиковать, бот решает сам по config.yaml (раздел schedule).
+    # Для публичных репозиториев минуты GitHub Actions бесплатны.
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Только сгенерировать и показать (без публикации)"
+        type: boolean
+        default: true
+      only:
+        description: "Куда публиковать"
+        type: choice
+        options: [both, instagram, threads]
+        default: both
+      force:
+        description: "Опубликовать сейчас, не глядя на расписание"
+        type: boolean
+        default: false
+      topic:
+        description: "Тема поста (необязательно)"
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: autopost
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Настроить git
+        run: |
+          git config user.name  "autopost-bot"
+          git config user.email "autopost-bot@users.noreply.github.com"
+
+      - name: Сгенерировать и опубликовать
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ vars.IG_USER_ID }}
+          IG_API_HOST: ${{ vars.IG_API_HOST }}
+          IG_API_VERSION: ${{ vars.IG_API_VERSION }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          THREADS_USER_ID: ${{ vars.THREADS_USER_ID }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_ONLY: ${{ inputs.only }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_TOPIC: ${{ inputs.topic }}
+        run: |
+          ARGS=()
+          [ "$INPUT_DRY_RUN" = "true" ] && ARGS+=(--dry-run)
+          [ "$INPUT_FORCE" = "true" ] && ARGS+=(--force)
+          [ -n "$INPUT_ONLY" ] && [ "$INPUT_ONLY" != "both" ] && ARGS+=(--only "$INPUT_ONLY")
+          [ -n "$INPUT_TOPIC" ] && ARGS+=(--topic "$INPUT_TOPIC")
+          python -m bot.main "${ARGS[@]}"
+
+      - name: Слайды для просмотра (dry-run)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: media/
+          retention-days: 7

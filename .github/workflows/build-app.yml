@@ -1,0 +1,69 @@
+name: Сборка приложения для Windows
+
+# Собирает Autoposter.exe на сервере GitHub с Windows и выкладывает его
+# во вкладку Releases репозитория (релиз «app-latest»).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "app/**"
+      - "bot/**"
+      - "fonts/**"
+      - ".github/workflows/build-app.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-app
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Установить зависимости
+        run: pip install -r app/requirements.txt pyinstaller
+
+      - name: Собрать exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name Autoposter
+          --icon app/icon.ico
+          --paths .
+          --add-data "fonts;fonts"
+          --add-data "app/icon.ico;app"
+          --collect-data tzdata
+          --hidden-import nacl.bindings
+          app/autoposter_app.py
+
+      - name: Проверить, что exe запускается
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist/Autoposter.exe)) { throw "exe не собран" }
+          "{0:N1} МБ" -f ((Get-Item dist/Autoposter.exe).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Autoposter
+          path: dist/Autoposter.exe
+          retention-days: 30
+
+      - name: Обновить релиз app-latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete app-latest --yes --cleanup-tag || true
+          gh release create app-latest dist/Autoposter.exe \
+            --title "Автопостер — приложение для Windows" \
+            --notes "Скачайте Autoposter.exe ниже (раздел Assets). Сборка от $(date -u +'%Y-%m-%d %H:%M') UTC." \
+            --latest
