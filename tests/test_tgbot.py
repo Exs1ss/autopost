@@ -107,7 +107,7 @@ class Env:
         shutil.copy(ROOT / "config.yaml", self.tmp / "config.yaml")
         # тесты проверяют обе соцсети, как бы ни был настроен рабочий config.yaml
         c = self.tmp / "config.yaml"
-        c.write_text(re.sub(r"(?m)^(  (?:instagram|threads):) false", r"\1 true", c.read_text(encoding="utf-8")), encoding="utf-8")
+        c.write_text(re.sub(r"(?m)^(  (?:instagram|threads|enabled):) false", r"\1 true", c.read_text(encoding="utf-8")), encoding="utf-8")
         (self.tmp / "state").mkdir()
         self.gh = FakeGH()
         self.patches = [

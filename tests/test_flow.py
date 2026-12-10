@@ -74,7 +74,8 @@ def run_full_cycle(threads_mode: str = "text"):
         from zoneinfo import ZoneInfo
         t = datetime.now(ZoneInfo(cfg["timezone"])) - timedelta(minutes=10)
         cfg["schedule"] = {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "times": [t.strftime("%H:%M")], "window_hours": 6}
-        env = {"IG_ACCESS_TOKEN": "t", "THREADS_ACCESS_TOKEN": "t", "MEDIA_BASE_URL": "https://cdn.example.com", "GITHUB_ACTIONS": ""}
+        env = {"IG_ACCESS_TOKEN": "t", "THREADS_ACCESS_TOKEN": "t", "MEDIA_BASE_URL": "https://cdn.example.com", "GITHUB_ACTIONS": "",
+               "IG_API_HOST": "", "IG_USER_ID": "", "MEDIA_GITHUB_REPO": ""}  # не брать значения из .env
         with mock.patch.dict("os.environ", env), \
              mock.patch.object(history, "HISTORY", hist), \
              mock.patch.object(bot_main, "load_config", return_value=cfg), \
