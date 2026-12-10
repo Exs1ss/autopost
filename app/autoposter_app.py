@@ -32,6 +32,7 @@ BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
+from app import clipboard_fix  # noqa: E402
 from app.github_api import GitHub, GitHubError  # noqa: E402
 from bot import schedule as S  # noqa: E402
 from bot.slides import Renderer  # noqa: E402
@@ -112,6 +113,7 @@ class App(tk.Tk):
             except tk.TclError:
                 pass
         self._setup_style()
+        clipboard_fix.install(self)
 
         self.gh: GitHub | None = None
         self.cfg_text = ""
