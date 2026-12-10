@@ -755,7 +755,7 @@ class Bot:
         except A.ArticleError as e:
             self.tg.edit(chat, status["message_id"], f"⚠️ {esc(e)}")
             return
-        except Exception as e:  # noqa: BLE001
+        except (Exception, SystemExit) as e:  # noqa: BLE001
             traceback.print_exc()
             self.tg.edit(chat, status["message_id"], f"⚠️ Не получилось сделать пост: {esc(e)}")
             return
@@ -895,7 +895,7 @@ def run() -> int:
             handled += 1
             try:
                 bot.handle(u)
-            except Exception as e:  # noqa: BLE001
+            except (Exception, SystemExit) as e:  # noqa: BLE001
                 traceback.print_exc()
                 chat = (u.get("message") or u.get("callback_query", {}).get("message") or {}).get("chat", {}).get("id")
                 if chat and bot.owner:
