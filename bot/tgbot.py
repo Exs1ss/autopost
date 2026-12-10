@@ -825,9 +825,15 @@ class Bot:
         self.send_draft(chat, did, draft)
 
     def publish_draft(self, chat, did: str, draft: dict, where: str) -> None:
-        do_ig, do_th = where in ("both", "ig"), where in ("both", "th")
-        status = self.tg.send(chat, "🚀 Публикую… Обычно до минуты.")
         cfg, now = self.cfg(), self.now()
+        do_ig, do_th = where in ("both", "ig"), where in ("both", "th")
+        if where == "both":  # «везде» = только включённые в настройках соцсети
+            pub = cfg.get("publish", {})
+            do_ig, do_th = bool(pub.get("instagram", True)), bool(pub.get("threads", True))
+            if not (do_ig or do_th):
+                self.tg.send(chat, "⚠️ Публикация выключена и для Instagram, и для Threads — включите в разделе «Публикация».")
+                return
+        status = self.tg.send(chat, "🚀 Публикую… Обычно до минуты.")
         try:
             result, errors = pipeline.publish(cfg, draft, do_ig, do_th, now, f"telegram {now.strftime('%Y-%m-%d %H:%M')}")
         except (Exception, SystemExit) as e:  # noqa: BLE001

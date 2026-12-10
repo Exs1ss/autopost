@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -104,6 +105,9 @@ class Env:
     def __enter__(self):
         self.tmp = Path(tempfile.mkdtemp())
         shutil.copy(ROOT / "config.yaml", self.tmp / "config.yaml")
+        # тесты проверяют обе соцсети, как бы ни был настроен рабочий config.yaml
+        c = self.tmp / "config.yaml"
+        c.write_text(re.sub(r"(?m)^(  (?:instagram|threads):) false", r"\1 true", c.read_text(encoding="utf-8")), encoding="utf-8")
         (self.tmp / "state").mkdir()
         self.gh = FakeGH()
         self.patches = [

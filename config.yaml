@@ -65,7 +65,7 @@ design:
 
 # --- Публикация ---
 publish:
-  instagram: true
+  instagram: false
   threads: true
   # Что постить в Threads:
   #   text      — только текстовый пост (до 500 символов)
