@@ -1,10 +1,8 @@
 name: Автопостинг
 
+# Ручной запуск (из приложения или вкладки Actions). Публикацию по графику теперь делает
+# workflow «Telegram-бот и график» (telegram.yml) — он проверяет график каждые ~5 минут.
 on:
-  schedule:
-    # Проверка каждые 30 минут. Когда публиковать, бот решает сам по config.yaml (раздел schedule).
-    # Для публичных репозиториев минуты GitHub Actions бесплатны.
-    - cron: "7,37 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -62,6 +60,8 @@ jobs:
           IG_API_VERSION: ${{ vars.IG_API_VERSION }}
           THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
           THREADS_USER_ID: ${{ vars.THREADS_USER_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_ONLY: ${{ inputs.only }}
           INPUT_FORCE: ${{ inputs.force }}

@@ -199,6 +199,10 @@ def generate_post(cfg: dict, rubric: str, past_topics: list[str], forced_topic: 
         n_slides=n_slides,
         n_hashtags=int(car.get("hashtags", 8)),
     )
+    return _generate(cfg, prompt, n_slides)
+
+
+def _generate(cfg: dict, prompt: str, n_slides: int) -> dict:
     last_error: Exception | None = None
     for attempt in range(3):
         raw = _complete(SYSTEM, prompt, cfg)
@@ -208,3 +212,69 @@ def generate_post(cfg: dict, rubric: str, past_topics: list[str], forced_topic: 
             last_error = e
             print(f"[llm] попытка {attempt + 1}: некорректный ответ ({e}), повторяю…")
     raise LLMError(f"ИИ трижды вернул некорректный ответ: {last_error}")
+
+
+ARTICLE_PROMPT = """Блог: {niche}
+Аудитория: {audience}
+Тон: {tone}
+Язык поста: {language} (если статья на другом языке — переведи)
+Избегать: {avoid}
+
+Сделай пост-новость по статье ниже: перескажи главное своими словами, объясни, почему это важно
+аудитории блога, и дай контекст. Используй ТОЛЬКО факты, цифры, имена и цитаты из статьи —
+ничего не додумывай. Если чего-то в статье нет, просто не упоминай это.
+{note_line}
+Источник: {site}
+Заголовок статьи: {title}
+Дата статьи: {date}
+--- ТЕКСТ СТАТЬИ ---
+{text}
+--- КОНЕЦ СТАТЬИ ---
+
+Темы, которые уже были (не делай заголовок слово в слово как у них):
+{history}
+
+Верни JSON такого вида:
+{{
+  "topic": "короткое название новости (до 80 символов)",
+  "cover": {{"title": "цепляющий заголовок новости, до 60 символов", "subtitle": "суть в одной фразе, до 90 символов"}},
+  "slides": [
+    {{"title": "заголовок слайда, до 45 символов", "text": "текст слайда, 120–320 символов"}}
+  ],
+  "instagram_caption": "подпись к карусели: 400–1200 символов, абзацы через \\n\\n, в конце вопрос к аудитории. БЕЗ хэштегов и БЕЗ ссылок",
+  "hashtags": ["хэштег1", "хэштег2"],
+  "threads_text": "самостоятельный пост для Threads о новости, до 450 символов, разговорный, можно 1 хэштег в конце"
+}}
+
+Требования:
+- В "slides" ровно {n_slides} элементов: что случилось → подробности → контекст → почему это важно → что дальше.
+- В текстах слайдов НЕ используй эмодзи. Списки внутри слайда — с новой строки, начиная с "• ".
+- "hashtags": ровно {n_hashtags} штук, без символа #, без пробелов.
+- "threads_text" должен быть понятен без карусели.
+"""
+
+
+def generate_from_article(cfg: dict, article: dict, past_topics: list[str], note: str | None = None) -> dict:
+    blog, car = cfg["blog"], cfg["carousel"]
+    n_slides = int(car.get("content_slides", 6))
+    prompt = ARTICLE_PROMPT.format(
+        niche=blog["niche"],
+        audience=blog["audience"],
+        tone=blog["tone"],
+        language=blog.get("language", "русский"),
+        avoid=blog.get("avoid", "—"),
+        note_line=f"Пожелание автора блога к посту: {note}\n" if note else "",
+        site=article.get("site") or "текст прислан автором",
+        title=article.get("title") or "—",
+        date=article.get("date") or "не указана",
+        text=article["text"],
+        history="\n".join(f"- {t}" for t in past_topics[-15:]) or "- (пока ничего)",
+        n_slides=n_slides,
+        n_hashtags=int(car.get("hashtags", 8)),
+    )
+    post = _generate(cfg, prompt, n_slides)
+    if article.get("site"):
+        post["source_name"] = article["site"]
+    if article.get("url"):
+        post["source_url"] = article["url"]
+    return post

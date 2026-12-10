@@ -77,7 +77,7 @@ def run_full_cycle(threads_mode: str = "text"):
         with mock.patch.dict("os.environ", env), \
              mock.patch.object(history, "HISTORY", hist), \
              mock.patch.object(bot_main, "load_config", return_value=cfg), \
-             mock.patch.object(bot_main, "generate_post", return_value=json.loads(json.dumps(FAKE_POST))), \
+             mock.patch("bot.pipeline.generate_post", return_value=json.loads(json.dumps(FAKE_POST))), \
              mock.patch("bot.hosting._wait_public"), \
              mock.patch("bot.meta.requests.post", side_effect=post), \
              mock.patch("bot.meta.requests.get", side_effect=get), \

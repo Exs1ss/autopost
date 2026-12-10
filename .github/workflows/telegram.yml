@@ -1,0 +1,63 @@
+name: Telegram-бот и график
+
+# Каждые ~5 минут: 1) публикация по графику, если пора; 2) Telegram-бот забирает новые сообщения
+# и отвечает. После последнего сообщения бот остаётся на связи ещё ~4 минуты, чтобы диалог шёл быстро.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tgbot
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ vars.IG_USER_ID }}
+      IG_API_HOST: ${{ vars.IG_API_HOST }}
+      IG_API_VERSION: ${{ vars.IG_API_VERSION }}
+      THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+      THREADS_USER_ID: ${{ vars.THREADS_USER_ID }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Настроить git
+        run: |
+          git config user.name  "autopost-bot"
+          git config user.email "autopost-bot@users.noreply.github.com"
+
+      - name: Публикация по графику
+        id: sched
+        continue-on-error: true
+        run: python -m bot.main
+
+      - name: Telegram-бот
+        run: |
+          git pull --rebase --quiet || true
+          python -m bot.tgbot
+
+      - name: Отметить ошибку публикации по графику
+        if: steps.sched.outcome == 'failure'
+        run: |
+          echo "Публикация по графику завершилась с ошибкой — подробности в шаге «Публикация по графику»."
+          exit 1
