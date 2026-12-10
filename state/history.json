@@ -1,1 +1,17 @@
-[]
+[
+  {
+    "date": "2026-12-10",
+    "slot": "2026-12-10 09:00",
+    "time": "11:30",
+    "topic": "Как Миядзаки спас Demon's Souls и создал жанр soulslike",
+    "rubric": "История игры или студии: как это было на самом деле",
+    "forced_topic": null,
+    "folder": "media/2026-12-10-113008-kak-miadzaki-spas-demon-s-souls-i-sozdal",
+    "instagram_error": "instagram GET me: HTTP 400: Invalid OAuth access token - Cannot parse access token | {'message': 'Invalid OAuth access token - Cannot parse access token', 'type': 'OAuthException', 'code': 190, 'fbtrace_id': 'AG_y6nTMKurw7RHuLSOAUcp'}",
+    "threads": {
+      "id": "18229708210336964",
+      "permalink": "https://www.threads.com/@gamedonatp/post/Dgwg7AMkWb_"
+    },
+    "ok": false
+  }
+]
