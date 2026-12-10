@@ -61,12 +61,34 @@ class InstagramClient(_Client):
 
     name = "instagram"
 
+    @property
+    def facebook_login(self) -> bool:
+        """Токен EAA… (вход через Facebook): запросы идут на graph.facebook.com от имени ID аккаунта Instagram."""
+        return "graph.facebook.com" in self.base
+
     def _resolve_user_id(self) -> str:
-        data = self._request("GET", "me", fields="user_id,id,username")
-        return str(data.get("user_id") or data["id"])
+        if not self.facebook_login:
+            data = self._request("GET", "me", fields="user_id,id,username")
+            return str(data.get("user_id") or data["id"])
+        # токен страницы: у самой страницы есть привязанный Instagram
+        try:
+            acc = self._request("GET", "me", fields="instagram_business_account").get("instagram_business_account")
+            if acc:
+                return str(acc["id"])
+        except MetaAPIError:
+            pass
+        # токен пользователя: ищем Instagram среди его страниц
+        for page in self._request("GET", "me/accounts", fields="instagram_business_account").get("data", []):
+            if page.get("instagram_business_account"):
+                return str(page["instagram_business_account"]["id"])
+        raise MetaAPIError("instagram: к токену не привязан аккаунт Instagram — задайте переменную IG_USER_ID")
 
     def me(self) -> dict:
-        return self._request("GET", "me", fields="user_id,id,username")
+        if not self.facebook_login:
+            return self._request("GET", "me", fields="user_id,id,username")
+        uid = self._resolve_user_id() if self.user_id in (None, "", "me") else self.user_id
+        data = self._request("GET", uid, fields="id,username")
+        return {"user_id": data.get("id"), "id": data.get("id"), "username": data.get("username")}
 
     def create_carousel_item(self, image_url: str) -> str:
         return self._request("POST", f"{self.user_id}/media", image_url=image_url, is_carousel_item="true")["id"]

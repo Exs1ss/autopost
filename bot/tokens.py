@@ -29,7 +29,7 @@ def check() -> int:
     ok = True
     if env("IG_ACCESS_TOKEN"):
         try:
-            me = InstagramClient(env("IG_ACCESS_TOKEN"), _ig_base(), "me").me()
+            me = InstagramClient(env("IG_ACCESS_TOKEN"), _ig_base(), env("IG_USER_ID") or "me").me()
             print(f"Instagram ✓ @{me.get('username')}  IG_USER_ID={me.get('user_id') or me.get('id')}")
         except MetaAPIError as e:
             ok = False
