@@ -1,6 +1,7 @@
 """Генерация текста поста: Google Gemini (бесплатно), Claude или любой OpenAI-совместимый API."""
 from __future__ import annotations
 
+import base64
 import json
 import re
 
@@ -42,13 +43,43 @@ PROMPT = """Блог: {niche}
 """
 
 
+# Запрос к ИИ — строка или список частей: ("text", str) и ("image", bytes JPEG)
+Prompt = str | list[tuple[str, object]]
+
+
+def _parts_openai(prompt: Prompt):
+    if isinstance(prompt, str):
+        return prompt
+    out = []
+    for kind, value in prompt:
+        if kind == "image":
+            url = "data:image/jpeg;base64," + base64.b64encode(value).decode()
+            out.append({"type": "image_url", "image_url": {"url": url}})
+        else:
+            out.append({"type": "text", "text": str(value)})
+    return out
+
+
+def _parts_anthropic(prompt: Prompt):
+    if isinstance(prompt, str):
+        return prompt
+    out = []
+    for kind, value in prompt:
+        if kind == "image":
+            out.append({"type": "image", "source": {
+                "type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(value).decode()}})
+        else:
+            out.append({"type": "text", "text": str(value)})
+    return out
+
+
 class LLMError(RuntimeError):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
 
 
-def _call_anthropic(system: str, prompt: str, model: str) -> str:
+def _call_anthropic(system: str, prompt: Prompt, model: str) -> str:
     key = env("ANTHROPIC_API_KEY", required=True)
     r = requests.post(
         "https://api.anthropic.com/v1/messages",
@@ -61,7 +92,7 @@ def _call_anthropic(system: str, prompt: str, model: str) -> str:
             "model": model,
             "max_tokens": 4000,
             "system": system,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": _parts_anthropic(prompt)}],
         },
         timeout=180,
     )
@@ -71,12 +102,12 @@ def _call_anthropic(system: str, prompt: str, model: str) -> str:
     return "".join(block.get("text", "") for block in data.get("content", []))
 
 
-def _call_openai_compatible(system: str, prompt: str, model: str, base: str, key: str, json_mode: bool) -> str:
+def _call_openai_compatible(system: str, prompt: Prompt, model: str, base: str, key: str, json_mode: bool) -> str:
     body = {
         "model": model,
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": _parts_openai(prompt)},
         ],
     }
     if json_mode:
@@ -107,7 +138,12 @@ def _provider(cfg: dict) -> str:
     return "openai" if env("OPENAI_API_KEY") else "gemini"
 
 
-def _complete(system: str, prompt: str, cfg: dict) -> str:
+def complete_json(cfg: dict, system: str, prompt: Prompt) -> dict:
+    """Запрос к ИИ (можно с картинками), ответ — JSON-объект."""
+    return _extract_json(_complete(system, prompt, cfg))
+
+
+def _complete(system: str, prompt: Prompt, cfg: dict) -> str:
     ai = cfg.get("ai") or {}
     provider = _provider(cfg)
     model = env("LLM_MODEL") or ai.get("model") or DEFAULT_MODELS.get(provider)
@@ -193,8 +229,14 @@ def generate_post(cfg: dict, rubric: str, past_topics: list[str], forced_topic: 
         tone=blog["tone"],
         language=blog.get("language", "русский"),
         avoid=blog.get("avoid", "—"),
-        rubric=rubric,
-        topic_line=f"Тема поста (обязательно): {forced_topic}\n" if forced_topic else "Тему выбери сам в рамках рубрики.\n",
+        rubric="— (тема задана автором блога, рубрику не учитывай)" if forced_topic else rubric,
+        topic_line=(
+            f"Тема поста задана автором блога: «{forced_topic}».\n"
+            "Пиши строго про эту тему в её прямом смысле. НЕ подгоняй её под нишу блога и не переводи разговор "
+            "на другую область (игры, геймдев и т.п.), если этого нет в самой теме: ниша и аудитория выше — "
+            "только для тона и подачи. Если тема про свежие события, а точных фактов ты не знаешь — пиши общие "
+            "полезные сведения без выдуманных цифр и дат.\n"
+        ) if forced_topic else "Тему выбери сам в рамках рубрики.\n",
         history="\n".join(f"- {t}" for t in past_topics) or "- (пока ничего)",
         n_slides=n_slides,
         n_hashtags=int(car.get("hashtags", 8)),
@@ -220,8 +262,8 @@ ARTICLE_PROMPT = """Блог: {niche}
 Язык поста: {language} (если статья на другом языке — переведи)
 Избегать: {avoid}
 
-Сделай пост-новость по статье ниже: перескажи главное своими словами, объясни, почему это важно
-аудитории блога, и дай контекст. Используй ТОЛЬКО факты, цифры, имена и цитаты из статьи —
+Сделай пост-новость по статье ниже: перескажи главное своими словами, объясни, почему это важно,
+и дай контекст. Пиши о самой новости — не подгоняй её под тематику блога, если в статье нет такой связи. Используй ТОЛЬКО факты, цифры, имена и цитаты из статьи —
 ничего не додумывай. Если чего-то в статье нет, просто не упоминай это.
 {note_line}
 Источник: {site}

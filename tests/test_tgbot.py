@@ -104,7 +104,7 @@ class Env:
 
     def __enter__(self):
         self.tmp = Path(tempfile.mkdtemp())
-        shutil.copy(ROOT / "config.yaml", self.tmp / "config.yaml")
+        shutil.copy(ROOT / "tests" / "fixtures" / "config.yaml", self.tmp / "config.yaml")  # не зависим от рабочих настроек
         # тесты проверяют обе соцсети, как бы ни был настроен рабочий config.yaml
         c = self.tmp / "config.yaml"
         c.write_text(re.sub(r"(?m)^(  (?:instagram|threads|enabled):) false", r"\1 true", c.read_text(encoding="utf-8")), encoding="utf-8")
@@ -119,7 +119,7 @@ class Env:
             mock.patch.dict("os.environ", {"BOT_CONFIG": str(self.tmp / "config.yaml"), "TG_OWNER_ID": str(OWNER),
                                            "GEMINI_API_KEY": "k", "GITHUB_ACTIONS": ""}),
             mock.patch("bot.llm._complete", return_value=LLM_JSON),
-            mock.patch.object(tgbot.Bot, "github", lambda self_: env_gh(self_)),
+            mock.patch.object(tgbot.Bot, "secrets", lambda self_: env_gh(self_)),
         ]
         for p in self.patches:
             p.start()

@@ -10,6 +10,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from . import article as A
 from .config import ROOT, env
 from .hosting import publish_media
 from .llm import generate_from_article, generate_post, shorten
@@ -36,14 +37,64 @@ def build_caption(post: dict) -> str:
     return shorten(full, 2200) if len(full) > 2200 else full
 
 
+def _published(e: dict) -> bool:
+    return bool(e.get("instagram") or e.get("threads"))
+
+
+def queue_url(item: str | None) -> str | None:
+    """Если пункт очереди — ссылка (возможно, с пожеланием после неё), возвращает её."""
+    url = A.find_url(item or "")
+    return url if url and (item or "").strip().startswith(url[:8]) else None
+
+
 def pick_rubric_and_topic(cfg: dict, entries: list[dict]) -> tuple[str, str | None]:
     rubrics = cfg["blog"].get("rubrics") or ["Полезный пост"]
     rubric = rubrics[len(entries) % len(rubrics)]
     used = {e.get("topic", "").lower() for e in entries}
     for t in cfg["blog"].get("topic_queue") or []:
-        if t.lower() not in used and not any(e.get("forced_topic") == t for e in entries):
+        t = str(t)
+        url = queue_url(t)
+        if url:
+            # ссылку считаем использованной, только если по ней действительно вышел пост-новость
+            if any(e.get("source") == url and _published(e) for e in entries):
+                continue
+            return rubric, t
+        if t.lower() not in used and not any(e.get("forced_topic") == t and _published(e) for e in entries):
             return rubric, t
     return rubric, None
+
+
+def remove_from_queue(item: str) -> Path | None:
+    """Убирает опубликованную тему из очереди в config.yaml (комментарии сохраняются)."""
+    import os
+
+    from ruamel.yaml import YAML
+
+    path = Path(os.environ.get("BOT_CONFIG") or ROOT / "config.yaml")
+    y = YAML()
+    y.preserve_quotes = True
+    y.width = 4096
+    y.indent(mapping=2, sequence=4, offset=2)
+    c = y.load(path.read_text(encoding="utf-8"))
+    q = (c.get("blog") or {}).get("topic_queue")
+    if not q or item not in q:
+        return None
+    q.remove(item)
+    with open(path, "w", encoding="utf-8") as f:
+        y.dump(c, f)
+    print(f"Тема убрана из очереди: {item}")
+    return path
+
+
+def done_with_queue(draft: dict, result: dict) -> Path | None:
+    """После публикации: если пост был по теме из очереди — убрать её оттуда."""
+    item = draft.get("queue_item")
+    if item and _published(result):
+        try:
+            return remove_from_queue(item)
+        except Exception as e:  # noqa: BLE001 — очередь не повод ронять публикацию
+            print(f"Не удалось убрать тему из очереди: {e}", file=sys.stderr)
+    return None
 
 
 def past_topics(cfg: dict, entries: list[dict]) -> list[str]:
@@ -60,13 +111,32 @@ def make_post(
 ) -> dict:
     """Генерирует текст, рисует слайды. Возвращает черновик (dict), пригодный для JSON."""
     past = past_topics(cfg, entries)
+    queue_item = None
+    warning = None
+    if not article:
+        rubric, queued = pick_rubric_and_topic(cfg, entries)
+        if not topic and queued:
+            queue_item = queued
+        forced = topic or queued
+        url = queue_url(forced)
+        if url:  # в очереди или в /post — ссылка: делаем пост по статье, а не по тексту ссылки
+            print(f"[1/4] Тема — ссылка, скачиваю статью: {url}")
+            try:
+                article = A.fetch(url)
+                extra = forced.replace(url, " ").strip(" \n-—:")
+                note = "\n".join(x for x in (note, extra) if x) or None
+            except A.ArticleError as e:
+                if not queue_item:
+                    raise
+                # ссылка из очереди не открылась: пост на свободную тему, ссылка остаётся в очереди
+                warning = f"Ссылку из очереди не удалось открыть ({e}). Пост сделан на свою тему, ссылка осталась в очереди: {url}"
+                print(warning, file=sys.stderr)
+                queue_item = forced = None
     if article:
-        rubric, forced = "Новость", None
+        rubric, forced = "Новость", queue_item
         print(f"[1/4] Генерирую пост по статье: {article.get('url')}")
         post = generate_from_article(cfg, article, past, note)
     else:
-        rubric, queued = pick_rubric_and_topic(cfg, entries)
-        forced = topic or queued
         print(f"[1/4] Генерирую пост. Рубрика: {rubric}" + (f" | тема: {forced}" if forced else ""))
         post = generate_post(cfg, rubric, past, forced)
     print(f"      Тема: {post['topic']}")
@@ -91,6 +161,8 @@ def make_post(
         "folder": out_dir.relative_to(ROOT).as_posix(),
         "slides": [p.relative_to(ROOT).as_posix() for p in slides],
         "source": (article or {}).get("url"),
+        "queue_item": queue_item,
+        "warning": warning,
     }
 
 

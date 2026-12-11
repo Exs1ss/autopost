@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .config import ROOT
 
@@ -28,6 +28,14 @@ class Renderer:
         self.f_title = str(ROOT / design["font_title"])
         self.f_body = str(ROOT / design["font_body"])
         self.f_med = str(ROOT / design.get("font_medium", design["font_body"]))
+        # фото фоном (под затемнением цветом фона): background_image + background_overlay (0…1)
+        self.photo = None
+        if design.get("background_image"):
+            path = ROOT / design["background_image"]
+            if path.exists():
+                with Image.open(path) as im:
+                    self.photo = ImageOps.fit(im.convert("RGB"), (W, H))
+        self.overlay = min(0.95, max(0.3, float(design.get("background_overlay", 0.78))))
 
     # ---------- базовые утилиты ----------
     def _font(self, path: str, size: int) -> ImageFont.FreeTypeFont:
@@ -41,6 +49,8 @@ class Renderer:
             for y in range(H):
                 t = y / (H - 1)
                 draw.line([(0, y), (W, y)], fill=tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)))
+        if self.photo is not None:
+            img = Image.blend(self.photo, img, self.overlay)
         return img
 
     @staticmethod

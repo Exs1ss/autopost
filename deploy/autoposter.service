@@ -1,0 +1,17 @@
+# Вариант без Docker (Ubuntu/Debian). Установка — см. README → «Сервер без Docker».
+[Unit]
+Description=Autoposter: Telegram-бот и автопостинг
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=autoposter
+WorkingDirectory=/opt/autoposter
+ExecStart=/opt/autoposter/.venv/bin/python -m bot.server
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

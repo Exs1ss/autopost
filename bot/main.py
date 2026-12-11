@@ -17,6 +17,7 @@ from . import history, notify, schedule
 from .config import ROOT, env, load_config, load_dotenv
 from .hosting import git_commit_push
 from .pipeline import build_caption, make_post, pick_rubric_and_topic, publish, slugify  # noqa: F401
+from .pipeline import done_with_queue as pipeline_done_with_queue
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -75,10 +76,14 @@ def main(argv: list[str] | None = None) -> int:
     result, errors = publish(cfg, draft, do_ig, do_th, now, slot)
     entries.append(result)
     history.save(entries)
+    queue_cfg = pipeline_done_with_queue(draft, result)
+    if draft.get("warning"):
+        notify.send_text("⚠️ " + draft["warning"])
 
     removed = history.cleanup_media(now.date(), int(cfg.get("keep_media_days", 21)))
     if env("GITHUB_ACTIONS") == "true":
-        git_commit_push([history.HISTORY, ROOT / "media"], f"history: {today} {draft['post']['topic']}")
+        git_commit_push([history.HISTORY, ROOT / "media"] + ([queue_cfg] if queue_cfg else []),
+                        f"history: {today} {draft['post']['topic']}")
     if removed:
         print(f"Удалено старых папок с картинками: {len(removed)}")
 

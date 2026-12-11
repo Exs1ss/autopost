@@ -81,6 +81,17 @@ class Telegram:
             allowed_updates=["message", "callback_query"],
         )
 
+    def download(self, file_id: str, max_bytes: int = 20 * 1024 * 1024) -> bytes:
+        """Скачивает присланный файл (Bot API отдаёт файлы до 20 МБ)."""
+        info = self.call("getFile", file_id=file_id)
+        if info.get("file_size", 0) > max_bytes:
+            raise TGError("файл больше 20 МБ — Telegram не даёт ботам скачивать такие")
+        url = self.base.replace("/bot", "/file/bot", 1) + "/" + info["file_path"]
+        r = requests.get(url, timeout=120)
+        if r.status_code != 200:
+            raise TGError(f"не удалось скачать файл: HTTP {r.status_code}")
+        return r.content
+
     # ---------- отправка ----------
     def send(self, chat_id, text: str, markup: dict | None = None, reply_to: int | None = None) -> dict:
         parts = chunks(text)

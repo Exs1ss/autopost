@@ -1,0 +1,5 @@
+# Домен берётся из переменной DOMAIN в .env. Наружу открыты только картинки (/media/…).
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy bot:8080
+}

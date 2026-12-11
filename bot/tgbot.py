@@ -1,9 +1,9 @@
 """Telegram-бот: пульт управления автопостером и посты по ссылкам на статьи.
 
-Работает в GitHub Actions: каждые ~5 минут workflow запускает бота, он забирает новые сообщения,
-отвечает и остаётся на связи ещё несколько минут после последнего действия.
+На своём сервере бот работает постоянно: python -m bot.server (см. README → «Сервер»).
+Функция run() ниже — разовый сеанс: забрать сообщения, ответить и выйти после нескольких минут тишины.
 
-    python -m bot.tgbot            # обработать сообщения (TELEGRAM_BOT_TOKEN в окружении или .env)
+    python -m bot.tgbot            # разовый сеанс (TELEGRAM_BOT_TOKEN в окружении или .env)
 """
 from __future__ import annotations
 
@@ -23,12 +23,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedSeq
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString as Q
 
 from . import article as A
-from . import history, pipeline, tokens
+from . import history, pipeline, secrets_store, tokens
 from . import schedule as S
+from . import style as ST
 from .config import ROOT, env, load_config, load_dotenv
 from .hosting import git_commit_push
 from .llm import shorten
@@ -63,6 +64,7 @@ SECRETS = [
     ("THREADS_ACCESS_TOKEN", "Токен Threads"),
     ("ANTHROPIC_API_KEY", "Ключ Claude"),
     ("OPENAI_API_KEY", "Ключ OpenAI-совм."),
+    ("GH_PAT", "Токен GitHub (картинки)"),
 ]
 SAMPLE = {
     "cover": ("Как рождается игра: от идеи до релиза", "Этапы, через которые проходит почти каждый проект"),
@@ -98,10 +100,18 @@ FIELDS: dict[str, tuple[tuple[str, ...], str, str, str]] = {
     },
 }
 
+COMMANDS = [
+    ("menu", "Меню и настройки"), ("post", "Новый пост (можно с темой)"),
+    ("style", "Оформление по ссылке или примерам"),
+    ("history", "Последние публикации"), ("check", "Проверить токены"),
+    ("pause", "Пауза автопостинга"), ("resume", "Включить автопостинг"), ("help", "Подсказка"),
+]
+
 MARK_FIELD = re.compile(r"\(поле: ([a-z_]+)\)\s*$")
 MARK_KEY = re.compile(r"\(ключ: ([A-Z_]+)\)\s*$")
 MARK_DRAFT = re.compile(r"\(черновик: ([0-9a-f]+), (подпись|threads)\)\s*$")
 MARK_NEW = re.compile(r"\(новый пост\)\s*$")
+MARK_STYLE = re.compile(r"\(стиль по ссылке\)\s*$")
 
 HELP = (
     "<b>Как пользоваться</b>\n\n"
@@ -109,12 +119,28 @@ HELP = (
     "После ссылки можно дописать пожелание, например: <i>«коротко, упор на цифры»</i>.\n"
     "• Пришлите <b>текст статьи</b> (если сайт закрыт) — тоже сделаю пост.\n"
     "• /post <i>тема</i> — пост на свою тему, /post без темы — ИИ выберет сам.\n"
-    "• Перед публикацией всегда приходит превью с кнопками.\n\n"
+    "• Перед публикацией всегда приходит превью с кнопками.\n"
+    "• Пришлите <b>фото, скриншоты или PDF брендбука</b> — подберу оформление карусели в этом стиле. "
+    "Файл шрифта <b>.ttf/.otf</b> — поставлю его на слайды.\n\n"
     "/menu — настройки и статус, /history — последние посты, /check — проверить токены, "
     "/pause и /resume — пауза автопостинга по графику.\n\n"
-    "⏱ Бот живёт на GitHub и проверяет сообщения раз в 5–15 минут. "
-    "Когда он «проснулся» и ответил, дальше отвечает сразу, пока вы с ним общаетесь."
+    "{uptime}"
 )
+
+
+def on_github() -> bool:
+    return env("GITHUB_ACTIONS") == "true"
+
+
+def help_text() -> str:
+    uptime = ("⏱ Бот живёт на GitHub и проверяет сообщения раз в 5–15 минут. "
+              "Когда он «проснулся» и ответил, дальше отвечает сразу, пока вы с ним общаетесь."
+              if on_github() else "⏱ Бот работает на сервере круглосуточно и отвечает сразу.")
+    return HELP.replace("{uptime}", uptime)
+
+
+def keys_place() -> str:
+    return "в секретах GitHub" if on_github() else "на сервере в файле .env"
 
 
 # ================= config.yaml =================
@@ -139,6 +165,32 @@ def get_path(c, path: tuple[str, ...]):
     return cur
 
 
+def del_path(c, path: tuple[str, ...]) -> None:
+    cur = get_path(c, path[:-1]) if len(path) > 1 else c
+    key = path[-1]
+    if not (isinstance(cur, dict) and key in cur):
+        return
+    keys = list(cur.keys())
+    ca = getattr(cur, "ca", None)
+    # у последнего ключа «висят» пустые строки и заголовок следующего раздела — переносим их на предыдущий
+    if ca is not None and keys[-1] == key and len(keys) > 1 and key in ca.items:
+        tail = ca.items[key][2] if len(ca.items[key]) > 2 else None
+        prev = ca.items.get(keys[-2])
+        if tail is not None:
+            rest = tail.value
+            if rest.lstrip(" ").startswith("#"):  # свой комментарий в строке удаляемого ключа не нужен
+                rest = "\n" + rest.partition("\n")[2]
+            if prev is not None and len(prev) > 2 and prev[2] is not None:
+                prev[2].value = prev[2].value.rstrip("\n") + rest
+            else:
+                tail.value = rest
+                if prev is None:
+                    ca.items[keys[-2]] = [None, None, tail, None]
+                else:
+                    prev[2] = tail
+    del cur[key]
+
+
 def set_path(c, path: tuple[str, ...], value) -> None:
     cur = c
     for p in path[:-1]:
@@ -149,6 +201,9 @@ def set_path(c, path: tuple[str, ...], value) -> None:
     if isinstance(value, list) and isinstance(cur.get(key), CommentedSeq):
         cur[key].clear()
         cur[key].extend(value)
+    elif key not in cur and isinstance(cur, CommentedMap) and len(cur) > 0:
+        # новый ключ — перед последним, чтобы не оказаться под заголовком следующего раздела
+        cur.insert(len(cur) - 1, key, value)
     else:
         cur[key] = value
 
@@ -249,16 +304,9 @@ class Bot:
         if self.in_actions:
             git_commit_push(paths, message)
 
-    def github(self):
-        from app.github_api import GitHub
-
-        token, repo = env("GH_PAT"), env("GITHUB_REPOSITORY")
-        if not token or not repo:
-            raise RuntimeError(
-                "нет секрета GH_PAT — без него бот не может менять ключи. "
-                "Добавьте его в GitHub: Settings → Secrets and variables → Actions."
-            )
-        return GitHub(token, repo)
+    def secrets(self):
+        """Ключи: файл .env на сервере или секреты GitHub в Actions."""
+        return secrets_store.store()
 
     def cfg(self) -> dict:
         return load_config()
@@ -300,12 +348,12 @@ class Bot:
                 self.tg.send(chat_id, "Бот ещё не настроен. Владелец должен написать /start.")
             return False
         try:
-            self.github().set_secret("TG_OWNER_ID", str(user_id))
+            self.secrets().set_secret("TG_OWNER_ID", str(user_id))
         except Exception as e:  # noqa: BLE001
             self.tg.send(
                 chat_id,
                 f"Не смог запомнить вас как владельца: {esc(e)}\n\n"
-                f"Добавьте секрет <code>TG_OWNER_ID</code> = <code>{user_id}</code> вручную в GitHub.",
+                f"Добавьте <code>TG_OWNER_ID={user_id}</code> вручную в файл .env на сервере.",
             )
             return False
         self.owner = str(user_id)
@@ -315,6 +363,8 @@ class Bot:
 
     # ---------- сообщения ----------
     def on_message(self, msg: dict, chat, text: str) -> None:
+        if msg.get("photo") or msg.get("document"):
+            return self.on_file(msg, chat)
         reply = msg.get("reply_to_message") or {}
         rtext = reply.get("text") or ""
         if reply and reply.get("from", {}).get("is_bot"):
@@ -326,6 +376,8 @@ class Bot:
                 return self.edit_draft_text(chat, m.group(1), m.group(2), text)
             if MARK_NEW.search(rtext):
                 return self.new_post_from_text(chat, text)
+            if MARK_STYLE.search(rtext):
+                return self.style_from_link(chat, text)
 
         if not text:
             self.tg.send(chat, "Пришлите ссылку на статью или текст. /help — подсказка.")
@@ -337,13 +389,14 @@ class Bot:
             handlers = {
                 "/start": lambda: self.send_menu(chat, first=True),
                 "/menu": lambda: self.send_menu(chat),
-                "/help": lambda: self.tg.send(chat, HELP),
+                "/help": lambda: self.tg.send(chat, help_text()),
                 "/post": lambda: self.create_draft(chat, topic=arg or None),
                 "/history": lambda: self.tg.send(chat, *self.section("hist")),
                 "/check": lambda: self.check_tokens(chat),
                 "/pause": lambda: self.set_pause(chat, True),
                 "/resume": lambda: self.set_pause(chat, False),
                 "/settings": lambda: self.send_menu(chat),
+                "/style": lambda: self.style_from_link(chat, arg) if arg else self.on_style(chat, "help"),
             }
             fn = handlers.get(cmd)
             if fn:
@@ -355,6 +408,8 @@ class Bot:
 
     def new_post_from_text(self, chat, text: str) -> None:
         url = A.find_url(text)
+        if url and ST.looks_like_file(url):  # прямая ссылка на картинку или PDF — это пример оформления
+            return self.style_from_link(chat, text)
         if url:
             note = text.replace(url, " ").strip(" \n-—:") or None
             return self.create_draft(chat, url=url, note=note)
@@ -368,12 +423,8 @@ class Bot:
     # ---------- меню ----------
     def send_menu(self, chat, first: bool = False) -> None:
         if first:
-            self.tg.set_commands([
-                ("menu", "Меню и настройки"), ("post", "Новый пост (можно с темой)"),
-                ("history", "Последние публикации"), ("check", "Проверить токены"),
-                ("pause", "Пауза автопостинга"), ("resume", "Включить автопостинг"), ("help", "Подсказка"),
-            ])
-            self.tg.send(chat, HELP)
+            self.tg.set_commands(COMMANDS)
+            self.tg.send(chat, help_text())
         self.tg.send(chat, *self.section("main"))
 
     def section(self, name: str) -> tuple[str, dict]:
@@ -473,15 +524,32 @@ class Bot:
             names = {f"c_{k}": FIELDS[f"c_{k}"][1] for k in COLOR_KEYS}
             text = "<b>🎨 Оформление</b>\n\n" + "\n".join(
                 f"{names[f'c_{k}']}: <code>{esc(d.get(k, '—'))}</code>" for k in COLOR_KEYS
-            ) + "\n\nГотовые темы или свои цвета:"
+            )
+            font_name = lambda key: Path(str(d.get(key) or "—")).stem  # noqa: E731
+            text += f"\nШрифт заголовков: <code>{esc(font_name('font_title'))}</code>"
+            text += f"\nШрифт текста: <code>{esc(font_name('font_body'))}</code>"
+            if d.get("background_image"):
+                text += f"\nФото фоном: да (затемнение {int(float(d.get('background_overlay', 0.78)) * 100)}%)"
+            n_refs = len(ST.inbox())
+            text += (f"\n\n🧩 В подборке примеров: {n_refs}" if n_refs else "")
+            text += ("\n\nГотовые темы, свои цвета или <b>стиль по примеру</b>: пришлите сюда фото, "
+                     "скриншоты или PDF брендбука, а файл .ttf/.otf — чтобы сменить шрифт.")
             themes = [(n, f"th:{i}") for i, (n, _) in enumerate(THEMES)]
-            return text, kb([
+            rows = [
                 themes[:3], themes[3:],
                 [("✏️ Фон", "e:c_background"), ("✏️ Фон низ", "e:c_background_2")],
                 [("✏️ Текст", "e:c_text"), ("✏️ Втор. текст", "e:c_muted"), ("✏️ Акцент", "e:c_accent")],
-                [("🖼 Пример слайдов", "sample")],
-                back,
-            ])
+                [("🧩 Стиль по примеру", "st:help")] + ([("🎨 Подобрать стиль", "st:go")] if n_refs else []),
+            ]
+            extra = []
+            if d.get("background_image"):
+                extra.append(("🚫 Убрать фото-фон", "st:nobg"))
+            if "custom" in str(d.get("font_title", "")) + str(d.get("font_body", "")):
+                extra.append(("🔤 Шрифт Inter", "st:nofont"))
+            if extra:
+                rows.append(extra)
+            rows += [[("🖼 Пример слайдов", "sample")], back]
+            return text, kb(rows)
 
         if name == "pub":
             p = c.get("publish") or {}
@@ -506,7 +574,7 @@ class Bot:
             ai = c.get("ai") or {}
             prov = ai.get("provider", "gemini")
             try:
-                have = self.github().list_secrets()
+                have = self.secrets().list_secrets()
                 keys = "\n".join(f"{'✅' if n in have else '▫️'} {label}" for n, label in SECRETS)
             except Exception as e:  # noqa: BLE001
                 keys = f"не удалось проверить: {esc(e)}"
@@ -516,7 +584,7 @@ class Bot:
                 f"Модель: <code>{esc(ai.get('model'))}</code>\n"
                 f"Запасные: {esc(', '.join(ai.get('fallback_models') or []) or '—')}\n"
                 + (f"Адрес API: {esc(ai.get('base_url'))}\n" if prov == "openai" else "")
-                + f"\n<b>Ключи</b> (хранятся в секретах GitHub):\n{keys}"
+                + f"\n<b>Ключи</b> (хранятся {keys_place()}):\n{keys}"
             )
             prov_row = [(("✅ " if p == prov else "") + n, f"pv:{p}") for p, n in PROVIDERS]
             return text, kb([
@@ -524,7 +592,7 @@ class Bot:
                 [("✏️ Модель", "e:model"), ("✏️ Запасные", "e:fallback")]
                 + ([("✏️ Адрес API", "e:base_url")] if prov == "openai" else []),
                 [("🔑 Gemini", "k:GEMINI_API_KEY"), ("🔑 Instagram", "k:IG_ACCESS_TOKEN"), ("🔑 Threads", "k:THREADS_ACCESS_TOKEN")],
-                [("🔑 Claude", "k:ANTHROPIC_API_KEY"), ("🔑 OpenAI", "k:OPENAI_API_KEY")],
+                [("🔑 Claude", "k:ANTHROPIC_API_KEY"), ("🔑 OpenAI", "k:OPENAI_API_KEY"), ("🔑 GitHub", "k:GH_PAT")],
                 [("🔍 Проверить токены", "check")],
                 back,
             ])
@@ -564,7 +632,7 @@ class Bot:
             self.tg.ask(
                 chat,
                 f"🔑 <b>{esc(label)}</b>\n\nПришлите ключ ответом на это сообщение. "
-                f"Я сохраню его в секреты GitHub и сразу удалю ваше сообщение из чата.\n\n(ключ: {arg})",
+                f"Я сохраню его {keys_place()} и сразу удалю ваше сообщение из чата.\n\n(ключ: {arg})",
                 "Вставьте ключ",
             )
             return
@@ -621,6 +689,11 @@ class Bot:
             return self.send_sample(chat)
         if kind == "sample":
             return self.send_sample(chat)
+        if kind == "st":
+            return self.on_style(chat, arg)
+        if kind == "sf":
+            where, _, font_id = arg.partition(":")
+            return self.set_font(chat, where, font_id)
         if kind == "check":
             return self.check_tokens(chat)
         if kind == "new":
@@ -704,12 +777,12 @@ class Bot:
             self.tg.send(chat, "⚠️ Ключ пустой или с пробелами. Нажмите кнопку ещё раз.")
             return
         try:
-            self.github().set_secret(name, value)
+            self.secrets().set_secret(name, value)
         except Exception as e:  # noqa: BLE001
             self.tg.send(chat, f"⚠️ Не удалось сохранить: {esc(e)}")
             return
         os.environ[name] = value
-        self.tg.send(chat, f"✅ {esc(dict(SECRETS).get(name, name))} сохранён в секретах GitHub. "
+        self.tg.send(chat, f"✅ {esc(dict(SECRETS).get(name, name))} сохранён. "
                            "Ваше сообщение с ключом удалено из чата.")
         if name in ("IG_ACCESS_TOKEN", "THREADS_ACCESS_TOKEN"):
             self.check_tokens(chat)
@@ -721,15 +794,216 @@ class Bot:
         self.tg.send(chat, "⏸ Автопостинг по графику на паузе. Посты по ссылкам работают."
                      if pause else "▶️ Автопостинг по графику включён.")
 
+    # ---------- оформление по примерам ----------
+    def on_file(self, msg: dict, chat) -> None:
+        doc = msg.get("document") or {}
+        if msg.get("photo"):
+            file_id, name, mime, size = msg["photo"][-1]["file_id"], "photo.jpg", "image/jpeg", msg["photo"][-1].get("file_size", 0)
+        else:
+            file_id, name, mime, size = doc["file_id"], doc.get("file_name") or "file", doc.get("mime_type") or "", doc.get("file_size", 0)
+        kind = ST.kind_of(name, mime)
+        if kind == "other":
+            self.tg.send(chat, "Не знаю, что делать с этим файлом. Пришлите картинку, PDF брендбука или шрифт .ttf/.otf.")
+            return
+        if size and size > 20 * 1024 * 1024:
+            self.tg.send(chat, "⚠️ Файл больше 20 МБ — Telegram не даёт ботам такие скачивать. Сожмите его или пришлите скриншоты.")
+            return
+        try:
+            data = self.tg.download(file_id)
+        except (TGError, OSError) as e:
+            self.tg.send(chat, f"⚠️ Не получилось скачать файл: {esc(e)}")
+            return
+        if kind == "font":
+            return self.got_font(chat, data, name)
+        try:
+            saved = ST.add_reference(data, name, mime)
+        except ST.StyleError as e:
+            self.tg.send(chat, f"⚠️ {esc(e)}")
+            return
+        ST.add_wish(msg.get("caption") or "")
+        total = len(ST.inbox())
+        what = f"PDF: {len(saved)} стр." if kind == "pdf" else "картинку"
+        text = (f"📥 Принял {what}. В подборке примеров: <b>{total}</b>.\n\n"
+                "Пришлите ещё, если нужно, и нажмите «🎨 Подобрать стиль». "
+                "Пожелания можно написать в подписи к картинке.")
+        markup = kb([[("🎨 Подобрать стиль", "st:go")], [("🗑 Очистить подборку", "st:clear")]])
+        group = msg.get("media_group_id")
+        last = getattr(self, "_style_reply", None)
+        if group and last and last[0] == group:
+            with contextlib.suppress(TGError):
+                self.tg.edit(chat, last[1], text, markup)
+                return
+        sent = self.tg.send(chat, text, markup)
+        self._style_reply = (group, sent.get("message_id"))
+
+    def on_style(self, chat, arg: str) -> None:
+        if arg == "help":
+            self.tg.send(chat, (
+                "🧩 <b>Стиль по примеру</b>\n\n"
+                "1. Пришлите сюда 1–10 картинок: фото, скриншоты чужих каруселей, страницы брендбука "
+                "(или сам брендбук в PDF). Можно альбомом.\n"
+                "2. В подписи можно добавить пожелание: «акцент красный», «светлый фон».\n"
+                "3. Нажмите «🎨 Подобрать стиль» — пришлю пример слайдов, его можно применить.\n\n"
+                "<b>По ссылке:</b> /style <i>ссылка</i> — на картинку, PDF или страницу "
+                "(сайт бренда, Behance, Pinterest): возьму оттуда картинки и фирменные цвета.\n\n"
+                "Шрифт из брендбука: пришлите файл <b>.ttf</b> или <b>.otf</b> документом."
+            ), kb([[("🔗 По ссылке", "st:link")]]))
+            return
+        if arg == "link":
+            self.tg.ask(chat, "🔗 Пришлите ответом ссылку на картинку, PDF брендбука или страницу сайта.\n\n(стиль по ссылке)",
+                        "https://…")
+            return
+        if arg == "clear":
+            ST.clear_inbox()
+            ST.drop_proposal()
+            self.tg.send(chat, "🗑 Подборка очищена.")
+            return
+        if arg == "go":
+            return self.style_go(chat)
+        if arg == "cancel":
+            ST.drop_proposal()
+            self.tg.send(chat, "Оформление не менял.")
+            return
+        if arg in ("apply", "applybg"):
+            return self.style_apply(chat, with_photo=arg == "applybg")
+        if arg in ("nobg", "nofont"):
+            c = load_rt()
+            if arg == "nobg":
+                del_path(c, ("design", "background_image"))
+                del_path(c, ("design", "background_overlay"))
+            else:
+                set_path(c, ("design", "font_title"), Q("fonts/Inter-ExtraBold.otf"))
+                set_path(c, ("design", "font_body"), Q("fonts/Inter-Regular.otf"))
+                set_path(c, ("design", "font_medium"), Q("fonts/Inter-Medium.otf"))
+            self.save_cfg(c, "config: оформление (Telegram)")
+            self.tg.send(chat, *self.section("design"))
+            return self.send_sample(chat)
+
+    def style_from_link(self, chat, text: str) -> None:
+        url = A.find_url(text)
+        if not url:
+            self.tg.send(chat, "Не вижу ссылки. Пример: /style https://site.com/brandbook.pdf")
+            return
+        status = self.tg.send(chat, "🔗 Смотрю, что по ссылке…")
+        self.tg.typing(chat)
+        try:
+            res = ST.from_url(url)
+        except ST.StyleError as e:
+            self.tg.edit(chat, status["message_id"], f"⚠️ {esc(e)}")
+            return
+        note = text.replace(url, " ").strip(" \n-—:")
+        ST.add_wish(note)
+        got = []
+        if res["images"]:
+            got.append(f"картинок: {res['images']}")
+        if res["colors"]:
+            got.append("цвета сайта: " + " ".join(f"<code>{c}</code>" for c in res["colors"][:6]))
+        self.tg.edit(chat, status["message_id"],
+                     f"📥 С {esc(res['site'])} взял {', '.join(got)}.\nВ подборке примеров: <b>{len(ST.inbox())}</b>.\n\n"
+                     "Можно добавить ещё ссылки или картинки, затем нажмите «🎨 Подобрать стиль».",
+                     kb([[("🎨 Подобрать стиль", "st:go")], [("🗑 Очистить подборку", "st:clear")]]))
+
+    def style_go(self, chat) -> None:
+        if not ST.inbox():
+            self.tg.send(chat, "Подборка пуста. Пришлите картинки, скриншоты или PDF брендбука.")
+            return
+        status = self.tg.send(chat, "🎨 Изучаю примеры и подбираю цвета…")
+        self.tg.typing(chat, "upload_photo")
+        cfg = self.cfg()
+        prev = ST.load_proposal()
+        try:
+            prop = ST.analyze(cfg, avoid=(prev or {}).get("design"))
+        except ST.StyleError as e:
+            self.tg.edit(chat, status["message_id"], f"⚠️ {esc(e)}")
+            return
+        ST.save_proposal(prop)
+        self.tg.delete(chat, status["message_id"])
+        design = {**cfg["design"], **{k: v for k, v in prop["design"].items() if v}}
+        if not prop["design"].get("background_2"):
+            design.pop("background_2", None)
+        design.pop("background_image", None)
+        self.send_sample(chat, design)
+        d = prop["design"]
+        lines = [f"🎨 <b>Предлагаю такое оформление</b>\n\n{esc(prop.get('summary', ''))}\n"]
+        names = {"background": "Фон", "background_2": "Фон низ", "text": "Текст", "muted": "Втор. текст", "accent": "Акцент"}
+        lines += [f"{names[k]}: <code>{d[k]}</code>" for k in names if d.get(k)]
+        if prop.get("fonts_seen"):
+            lines.append("\nШрифты в примерах: " + esc(", ".join(prop["fonts_seen"]))
+                         + ". Чтобы поставить такой же, пришлите файл .ttf/.otf.")
+        if prop.get("source") == "local":
+            lines.append(f"\n<i>ИИ не ответил ({esc(prop.get('ai_error', ''))[:150]}), цвета взял с картинок сам.</i>")
+        rows = [[("✅ Применить", "st:apply")]]
+        rows.append([("🖼 Применить + фото фоном", "st:applybg")])
+        rows.append([("🔁 Другой вариант", "st:go"), ("❌ Отмена", "st:cancel")])
+        self.tg.send(chat, "\n".join(lines), kb(rows))
+
+    def style_apply(self, chat, with_photo: bool) -> None:
+        prop = ST.load_proposal()
+        if not prop:
+            self.tg.send(chat, "Предложение устарело — нажмите «🎨 Подобрать стиль» ещё раз.")
+            return
+        c = load_rt()
+        d = prop["design"]
+        for k in ("background", "text", "muted", "accent"):
+            set_path(c, ("design", k), Q(d[k]))
+        if d.get("background_2"):
+            set_path(c, ("design", "background_2"), Q(d["background_2"]))
+        else:
+            del_path(c, ("design", "background_2"))
+        if with_photo:
+            try:
+                bg = ST.make_background(prop.get("background_photo"))
+                self.persist([ROOT / bg], "assets: фото-фон слайдов")  # в GitHub — до конфига, чтобы файл уже был
+                set_path(c, ("design", "background_image"), Q(bg))
+                set_path(c, ("design", "background_overlay"), 0.78)
+            except ST.StyleError as e:
+                self.tg.send(chat, f"⚠️ Фото-фон не поставил: {esc(e)}")
+        else:
+            del_path(c, ("design", "background_image"))
+            del_path(c, ("design", "background_overlay"))
+        self.save_cfg(c, "config: оформление по примерам (Telegram)")
+        ST.drop_proposal()
+        ST.clear_inbox()
+        self.tg.send(chat, "✅ Оформление применено — так будут выглядеть следующие карусели.")
+        self.tg.send(chat, *self.section("design"))
+        self.send_sample(chat)
+
+    def got_font(self, chat, data: bytes, name: str) -> None:
+        try:
+            info = ST.save_font(data, name)
+        except ST.StyleError as e:
+            self.tg.send(chat, f"⚠️ {esc(e)}")
+            return
+        self.persist([ROOT / info["path"]], f"fonts: {info['family']}")
+        warn = "" if info["cyrillic"] else "\n\n⚠️ Похоже, в этом шрифте нет русских букв — текст на слайдах может пропасть."
+        self.tg.send(chat, f"🔤 Шрифт <b>{esc(info['family'])}</b> сохранён. Куда его поставить?{warn}", kb([
+            [("Заголовки", f"sf:t:{info['id']}"), ("Текст", f"sf:b:{info['id']}"), ("Везде", f"sf:a:{info['id']}")],
+        ]))
+
+    def set_font(self, chat, where: str, font_id: str) -> None:
+        path = ST.find_font(font_id)
+        if not path:
+            self.tg.send(chat, "Шрифт не найден — пришлите файл ещё раз.")
+            return
+        c = load_rt()
+        if where in ("t", "a"):
+            set_path(c, ("design", "font_title"), Q(path))
+        if where in ("b", "a"):
+            set_path(c, ("design", "font_body"), Q(path))
+            set_path(c, ("design", "font_medium"), Q(path))
+        self.save_cfg(c, "config: шрифт (Telegram)")
+        self.tg.send(chat, "✅ Шрифт поставлен. Пример:")
+        self.send_sample(chat)
+
     def check_tokens(self, chat) -> None:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             code = tokens.check()
         self.tg.send(chat, ("✅ " if code == 0 else "⚠️ ") + "<b>Проверка токенов</b>\n\n" + esc(buf.getvalue().strip()))
 
-    def send_sample(self, chat) -> None:
+    def send_sample(self, chat, design: dict | None = None) -> None:
         cfg = self.cfg()
-        r = Renderer(cfg["design"], cfg["carousel"].get("handle", ""))
+        r = Renderer(design or cfg["design"], cfg["carousel"].get("handle", ""))
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
             for i, img in enumerate([r.cover(*SAMPLE["cover"], 8), r.content(1, *SAMPLE["slide"], 1, 8)]):
@@ -775,6 +1049,7 @@ class Bot:
         text = (
             f"📝 <b>Черновик:</b> {esc(draft['post']['topic'])}\n"
             + (f"Источник: {esc(src)}\n" if src else "")
+            + (f"⚠️ {esc(draft['warning'])}\n" if draft.get("warning") else "")
             + f"\n<b>Подпись Instagram</b>\n{esc(draft['caption'])}\n\n"
             f"<b>Threads</b>\n{esc(draft['threads_text'])}"
         )
@@ -844,6 +1119,8 @@ class Bot:
         entries.append(result)
         history.save(entries)
         paths = [history.HISTORY]
+        if (queue_cfg := pipeline.done_with_queue(draft, result)):
+            paths.append(queue_cfg)
         if not errors:
             draft_path(did).unlink(missing_ok=True)
             paths.append(draft_path(did))
@@ -872,6 +1149,7 @@ def run() -> int:
         bot.persist(removed, "drafts: удалены старые черновики")
     try:
         tg.call("deleteWebhook")
+        tg.set_commands(COMMANDS)
     except TGError as e:
         print(f"deleteWebhook: {e}")
 

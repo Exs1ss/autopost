@@ -1,4 +1,8 @@
 .env
+.env.*
+!.env.example
 __pycache__/
 *.pyc
 .venv/
+state/server.json
+state/style/

@@ -4,7 +4,7 @@
     python -m bot.tokens refresh   # продлить долгосрочные токены (живут 60 дней) и обновить секреты GitHub
 
 Продление работает для токенов Threads и Instagram API with Instagram Login.
-Чтобы бот сам перезаписал секреты в GitHub, нужен секрет GH_PAT (см. README).
+Новые токены записываются туда же, где лежат ключи: в .env на сервере (или в секреты GitHub в Actions).
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import sys
 
 import requests
 
+from . import secrets_store
 from .config import env, load_dotenv
 from .meta import InstagramClient, MetaAPIError, ThreadsClient
 
@@ -57,11 +58,12 @@ def _refresh(url: str, grant: str, token: str) -> tuple[str, int]:
 
 
 def _set_github_secret(name: str, value: str) -> bool:
-    if not env("GH_TOKEN"):
-        print(f"  (GH_PAT не задан — секрет {name} не обновлён; токен продлён на стороне Meta)")
+    try:
+        secrets_store.set_secret(name, value)
+    except Exception as e:  # noqa: BLE001
+        print(f"  не удалось сохранить новый {name}: {e} (токен продлён на стороне Meta, сохраните его вручную)")
         return False
-    subprocess.run(["gh", "secret", "set", name, "--body", value], check=True)
-    print(f"  секрет {name} обновлён в GitHub")
+    print(f"  {name} сохранён")
     return True
 
 

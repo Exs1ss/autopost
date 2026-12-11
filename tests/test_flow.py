@@ -69,6 +69,7 @@ def run_full_cycle(threads_mode: str = "text"):
         cfg = bot_main.load_config()
         cfg["publish"]["threads_mode"] = threads_mode
         cfg["publish"]["instagram"] = cfg["publish"]["threads"] = True
+        cfg["blog"]["topic_queue"] = []
         # слот расписания «10 минут назад» — значит, пора публиковать
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo

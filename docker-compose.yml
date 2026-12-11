@@ -1,0 +1,43 @@
+# Запуск:  docker compose up -d --build
+# Логи:    docker compose logs -f bot
+#
+# Картинки для Instagram/Threads должны быть доступны по публичной ссылке. Два варианта:
+#  А) свой домен — впишите DOMAIN и MEDIA_BASE_URL=https://<домен> в .env и запускайте с Caddy:
+#       docker compose --profile https up -d --build
+#     (Caddy сам получит HTTPS-сертификат; на домене должна быть A-запись на IP сервера, порты 80/443 открыты)
+#  Б) без домена — MEDIA_GITHUB_REPO=owner/repo и GH_PAT в .env, тогда достаточно docker compose up -d --build
+
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ENV_FILE: /app/.env
+    volumes:
+      - ./.env:/app/.env                 # ключи (бот дописывает сюда новые токены и владельца)
+      - ./config.yaml:/app/config.yaml   # настройки (меняются из бота)
+      - ./state:/app/state               # история, черновики
+      - ./media:/app/media               # картинки каруселей
+      - ./fonts/custom:/app/fonts/custom # шрифты, присланные в бот
+      - ./assets:/app/assets             # фото-фоны слайдов
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on: [bot]
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
