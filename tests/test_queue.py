@@ -180,8 +180,45 @@ def test_bot_queue_link_flow():
     print("✓ бот: ссылка в очереди → пост-новость → после публикации убрана из очереди")
 
 
+def test_bot_queue_delete_buttons():
+    from bot import tgbot
+    with T.Env() as e:
+        topics = [f"Тема номер {i}" for i in range(1, 11)] + ["https://example.com/news/1"]
+        c = tgbot.load_rt()
+        tgbot.set_path(c, ("blog", "topic_queue"), topics)
+        e.bot.save_cfg(c, "test")
+        assert "m:queue" in json.dumps(e.bot.section("content")[1])
+        text, markup = e.bot.section("queue")
+        btns = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+        dels = [b for b in btns if b.startswith("qd:")]
+        assert len(dels) == 8 and "m:queue.1" in btns and "qc" in btns, btns
+        assert all(len(b.encode()) <= 64 for b in btns)
+        # удаляем вторую тему
+        e.bot.handle(T.cb(dels[1]))
+        q = e.cfg()["blog"]["topic_queue"]
+        assert "Тема номер 2" not in q and len(q) == 10
+        assert "Убрал из очереди: Тема номер 2" in json.dumps([p for m, p in e.tg.calls if m == "sendMessage"][-1], ensure_ascii=False)
+        # старая кнопка с тем же индексом, но тема уже другая — ищем по отпечатку, не удаляем чужое
+        e.bot.handle(T.cb(dels[1]))
+        assert len(e.cfg()["blog"]["topic_queue"]) == 10 and "уже нет" in e.tg.sent()[-1]["text"]
+        # кнопка со второй страницы (индекс сдвинулся после удаления) — удаляется нужная тема
+        _, m2 = e.bot.section("queue.1")
+        last = [b["callback_data"] for row in m2["inline_keyboard"] for b in row if b["callback_data"].startswith("qd:")][-1]
+        e.bot.handle(T.cb("qd:9:" + last.split(":")[2] + ":1"))
+        assert "https://example.com/news/1" not in e.cfg()["blog"]["topic_queue"]
+        # очистить всё — с подтверждением
+        e.bot.handle(T.cb("qc"))
+        assert len(e.cfg()["blog"]["topic_queue"]) == 9
+        e.bot.handle(T.cb("qcy"))
+        assert e.cfg()["blog"]["topic_queue"] == []
+        text, markup = e.bot.section("queue")
+        assert "Очередь пуста" in text and "qc" not in json.dumps(markup)
+    print("✓ бот: удаление тем из очереди кнопками, очистка с подтверждением")
+
+
 if __name__ == "__main__":
     for fn in (test_pick, test_literal_topic_prompt, test_make_post_url_and_removal,
-               test_scheduled_removes_and_warns, test_bot_queue_link_flow):
+               test_scheduled_removes_and_warns, test_bot_queue_link_flow,
+               test_bot_queue_delete_buttons):
         fn()
     print("OK")

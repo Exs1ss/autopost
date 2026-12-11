@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from . import main as scheduled
 from . import secrets_store, tgbot, tokens
 from .config import ROOT, env, load_dotenv
-from .telegram import Telegram, TGError, esc
+from .telegram import Telegram, TGError, esc, scrub
 
 STATE = ROOT / "state" / "server.json"
 SCHEDULE_EVERY = 60  # секунд между проверками графика
@@ -182,7 +182,7 @@ def serve() -> int:
             try:
                 bot.handle(u)
             except (Exception, SystemExit) as e:  # SystemExit — например, не задан ключ  # noqa: BLE001
-                traceback.print_exc()
+                print(scrub(traceback.format_exc()), file=sys.stderr)
                 chat = (u.get("message") or u.get("callback_query", {}).get("message") or {}).get("chat", {}).get("id")
                 if chat and bot.owner:
                     with contextlib.suppress(Exception):

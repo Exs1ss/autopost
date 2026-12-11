@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import html
 import json
+import re
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -15,8 +17,17 @@ class TGError(RuntimeError):
     pass
 
 
+TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+RETRIES = (2, 5)  # паузы между повторами, если не удалось подключиться к Telegram
+
+
+def scrub(text) -> str:
+    """Убирает токен бота из текста ошибки (он есть в адресе запроса)."""
+    return TOKEN_RE.sub("bot***", str(text if text is not None else ""))
+
+
 def esc(text) -> str:
-    return html.escape(str(text if text is not None else ""), quote=False)
+    return html.escape(scrub(text), quote=False)
 
 
 def kb(rows: list[list[tuple[str, str]]]) -> dict:
@@ -58,11 +69,27 @@ class Telegram:
 
     def call(self, method: str, files: dict | None = None, http_timeout: int = 60, **params):
         params = {k: v for k, v in params.items() if v is not None}
-        if files:
-            data = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in params.items()}
-            r = requests.post(f"{self.base}/{method}", data=data, files=files, timeout=http_timeout)
-        else:
-            r = requests.post(f"{self.base}/{method}", json=params, timeout=http_timeout)
+        retries = () if method == "getUpdates" else RETRIES  # getUpdates и так повторяется в цикле
+        for attempt in range(len(retries) + 1):
+            try:
+                if files:
+                    for f in files.values():  # при повторе файлы читаем с начала
+                        with_seek = f[1] if isinstance(f, tuple) else f
+                        if hasattr(with_seek, "seek"):
+                            with_seek.seek(0)
+                    data = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in params.items()}
+                    r = requests.post(f"{self.base}/{method}", data=data, files=files, timeout=http_timeout)
+                else:
+                    r = requests.post(f"{self.base}/{method}", json=params, timeout=http_timeout)
+                break
+            except requests.ConnectionError as e:  # нет интернета, Telegram недоступен, обрыв
+                if attempt < len(retries):
+                    time.sleep(retries[attempt])
+                    continue
+                raise TGError(f"{method}: нет связи с Telegram (api.telegram.org) — проверьте интернет или VPN. "
+                              f"{type(e).__name__}") from None
+            except requests.Timeout:
+                raise TGError(f"{method}: Telegram не ответил вовремя — проверьте интернет или VPN") from None
         try:
             body = r.json()
         except ValueError:
